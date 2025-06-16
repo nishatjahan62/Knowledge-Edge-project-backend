@@ -22,9 +22,22 @@ const client = new MongoClient(uri, {
 async function run() {
   try {
     // Connect the client to the server	(optional starting in v4.7)
-    await client.connect();
+    // await client.connect();
     // Send a ping to confirm a successful connection
-    await client.db("admin").command({ ping: 1 });
+    // await client.db("admin").command({ ping: 1 });
+    const articleCollection = client.db("Assignment-11").collection("articles");
+
+    app.get("/all-articles", async (req, res) => {
+      const cursor = articleCollection.find();
+      const result = await cursor.toArray();
+      res.send(result);
+    });
+    app.get("/featured-articles", async (req, res) => {
+      const cursor = articleCollection.find().sort({ publication_date: -1 });
+      const result = await cursor.limit(6).toArray();
+      res.send(result);
+    });
+
     console.log(
       "Pinged your deployment. You successfully connected to MongoDB!"
     );
