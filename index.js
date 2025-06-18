@@ -40,9 +40,15 @@ async function run() {
 
     app.get("/articles", async (req, res) => {
       const category = req.query.category;
-      const query = {
-        category: category,
-      };
+      const authorEmail = req.query.email;
+
+      const query={}
+      if(category){
+        query.category=category
+      }
+      if(authorEmail){
+        query.author_email =authorEmail
+      }
       const result = await articleCollection.find(query).toArray();
       res.send(result);
     });
@@ -50,6 +56,11 @@ async function run() {
       const id = req.params.id;
       const query = { _id: new ObjectId(id) };
       const result = await articleCollection.findOne(query);
+      res.send(result);
+    });
+     app.post("/articles", async (req, res) => {
+      const newArticle = req.body;
+      const result = await articleCollection.insertOne(newArticle);
       res.send(result);
     });
 
