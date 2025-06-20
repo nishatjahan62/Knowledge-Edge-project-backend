@@ -26,6 +26,7 @@ async function run() {
     // Send a ping to confirm a successful connection
     // await client.db("admin").command({ ping: 1 });
     const articleCollection = client.db("Assignment-11").collection("articles");
+    const commentCollection = client.db("Assignment-11").collection("comments");
 
     app.get("/all-articles", async (req, res) => {
       const cursor = articleCollection.find();
@@ -69,6 +70,38 @@ async function run() {
       const result = await articleCollection.deleteOne(articleId);
       res.send(result);
     });
+    app.put("/update-article/:id", async (req, res) => {
+      const id = req.params.id;
+      const data = req.body;
+      const query = { _id: new ObjectId(id) };
+      const updateDoc = {
+        $set: data,
+      };
+      const result = await articleCollection.updateOne(query, updateDoc);
+      res.send(result);
+    });
+
+    app.post("/articles/:id/comments", async (req,res ) => {
+      const article_id = req.params.id;
+      const { user_name, user_photo, comment } = req.body;
+      const newComment = {
+        article_id,
+        user_name,
+        user_photo,
+        comment,
+        created_at: new Date(),
+      };
+
+      const result = await commentCollection.insertOne(newComment)
+      res.send(result)
+    });
+
+    app.get("/articles/:id/comments",async(req,res)=>{
+      const article_id = req.params.id
+      const cursor =  commentCollection.find({article_id}).sort({created_at: -1})
+      const result = await cursor.toArray()
+      res.send(result) 
+    })
 
     console.log(
       "Pinged your deployment. You successfully connected to MongoDB!"
