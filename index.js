@@ -27,6 +27,7 @@ async function run() {
     // await client.db("admin").command({ ping: 1 });
     const articleCollection = client.db("Assignment-11").collection("articles");
     const commentCollection = client.db("Assignment-11").collection("comments");
+    await articleCollection.updateMany({}, { $set: { likes: [] } });
 
     app.get("/all-articles", async (req, res) => {
       const cursor = articleCollection.find();
@@ -81,7 +82,7 @@ async function run() {
       res.send(result);
     });
 
-    app.post("/articles/:id/comments", async (req,res ) => {
+    app.post("/articles/:id/comments", async (req, res) => {
       const article_id = req.params.id;
       const { user_name, user_photo, comment } = req.body;
       const newComment = {
@@ -92,16 +93,49 @@ async function run() {
         created_at: new Date(),
       };
 
-      const result = await commentCollection.insertOne(newComment)
-      res.send(result)
+      const result = await commentCollection.insertOne(newComment);
+      res.send(result);
     });
 
-    app.get("/articles/:id/comments",async(req,res)=>{
-      const article_id = req.params.id
-      const cursor =  commentCollection.find({article_id}).sort({created_at: -1})
-      const result = await cursor.toArray()
-      res.send(result) 
-    })
+    app.get("/articles/:id/comments", async (req, res) => {
+      const article_id = req.params.id;
+      const cursor = commentCollection
+        .find({ article_id })
+        .sort({ created_at: -1 });
+      const result = await cursor.toArray();
+      res.send(result);
+    });
+
+    app.post("/articles/:id/like", async (req, res) => {
+      const articleId = req.params.id;
+      const { user_email } = req.body;
+      const query = { _id: new ObjectId(articleId) };
+      const article = await articleCollection.findOne(query);
+
+      if (article.likes && article.likes.includes(user_email)) {
+        return res.send({
+          alreadyLiked: true,
+          likeCount: article.likes.length,
+        });
+      }
+
+      await articleCollection.updateOne(
+        { _id: new ObjectId(articleId) },
+        { $addToSet: { likes: user_email } }
+      );
+
+      const updatedArticle = await articleCollection.findOne({
+        _id: new ObjectId(articleId),
+      });
+      res.send({ alreadyLiked: false, likeCount: updatedArticle.likes.length });
+    });
+
+    app.get("/articles/:id/likes", async (req, res) => {
+      const articleId = req.params.id;
+      const query = { _id: new ObjectId(articleId) };
+      const result = await articleCollection.findOne(query);
+      res.send({ likeCount: result.likes?.length || 0 });
+    });
 
     console.log(
       "Pinged your deployment. You successfully connected to MongoDB!"
