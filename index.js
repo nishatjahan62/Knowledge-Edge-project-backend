@@ -28,11 +28,25 @@ async function run() {
     const articleCollection = client.db("Assignment-11").collection("articles");
     const commentCollection = client.db("Assignment-11").collection("comments");
     await articleCollection.updateMany({}, { $set: { likes: [] } });
+    
 
     app.get("/all-articles", async (req, res) => {
       const cursor = articleCollection.find();
       const result = await cursor.toArray();
-      res.send(result);
+      const articleWithCounts = await Promise.all(
+        result.map(async (article) => {
+          const comments = await commentCollection.countDocuments({
+            article_id: article._id.toString(),
+          });
+
+          return {
+            ...article,
+            likes: article.likes?.length || 0,
+            comments,
+          };
+        })
+      );
+      res.send(articleWithCounts);
     });
     app.get("/featured-articles", async (req, res) => {
       const cursor = articleCollection.find().sort({ publication_date: -1 });
