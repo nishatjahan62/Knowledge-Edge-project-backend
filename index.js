@@ -1,13 +1,16 @@
 require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
+const jwt = require("jsonwebtoken");
 const app = express();
 const port = process.env.PORT || 5000;
 
+const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
+
+// middleWares
 app.use(cors());
 app.use(express.json());
 
-const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.gom6gdt.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0`;
 
 // Create a MongoClient with a MongoClientOptions object to set the Stable API version
@@ -19,6 +22,25 @@ const client = new MongoClient(uri, {
   },
 });
 
+// jwt middleWare
+const verifyToken = (req, res, next) => {
+  const authHeader = req.headers.authorization;
+
+  if (!authHeader) {
+    return res.status(401).send({ message: "Unauthorized access" });
+  }
+  const token = authHeader.split(" ")[1];
+
+  jwt.verify(token, process.env.JWT_ACCESS_SECRET, (err, decoded) => {
+    if (err) {
+      return res.status(403).send({ message: "Forbidden -invalid token" });
+    }
+    req.decoded = decoded;
+    console.log("decoded ", decoded);
+    next();
+  });
+};
+
 async function run() {
   try {
     // Connect the client to the server	(optional starting in v4.7)
@@ -27,7 +49,6 @@ async function run() {
     // await client.db("admin").command({ ping: 1 });
     const articleCollection = client.db("Assignment-11").collection("articles");
     const commentCollection = client.db("Assignment-11").collection("comments");
-    await articleCollection.updateMany({}, { $set: { likes: [] } });
 
     app.get("/all-articles", async (req, res) => {
       const cursor = articleCollection.find();
@@ -40,6 +61,7 @@ async function run() {
 
           return {
             ...article,
+            likeUsers: article.likes || [],
             likes: article.likes?.length || 0,
             comments,
           };
@@ -59,6 +81,7 @@ async function run() {
 
           return {
             ...article,
+            likeUsers: article.likes || [],
             likes: article.likes?.length || 0,
             comments,
           };
@@ -88,6 +111,7 @@ async function run() {
 
           return {
             ...article,
+            likeUsers: article.likes || [],
             likes: article.likes?.length || 0,
             comments,
           };
@@ -101,18 +125,35 @@ async function run() {
       const result = await articleCollection.findOne(query);
       res.send(result);
     });
-    app.post("/articles", async (req, res) => {
+    app.get("/articles/:id/comments", async (req, res) => {
+      const article_id = req.params.id;
+      const cursor = commentCollection
+        .find({ article_id })
+        .sort({ created_at: -1 });
+      const result = await cursor.toArray();
+      res.send(result);
+    });
+    app.get("/articles/:id/likes", async (req, res) => {
+      const articleId = req.params.id;
+      const query = { _id: new ObjectId(articleId) };
+      const result = await articleCollection.findOne(query);
+      res.send({ likeCount: result.likes?.length || 0 });
+    });
+
+    // protected routes
+
+    app.post("/articles", verifyToken, async (req, res) => {
       const newArticle = req.body;
       const result = await articleCollection.insertOne(newArticle);
       res.send(result);
     });
-    app.delete("/articles/:id", async (req, res) => {
+    app.delete("/articles/:id", verifyToken, async (req, res) => {
       const id = req.params.id;
       const articleId = { _id: new ObjectId(id) };
       const result = await articleCollection.deleteOne(articleId);
       res.send(result);
     });
-    app.put("/update-article/:id", async (req, res) => {
+    app.put("/update-article/:id", verifyToken, async (req, res) => {
       const id = req.params.id;
       const data = req.body;
       const query = { _id: new ObjectId(id) };
@@ -123,7 +164,7 @@ async function run() {
       res.send(result);
     });
 
-    app.post("/articles/:id/comments", async (req, res) => {
+    app.post("/articles/:id/comments", verifyToken, async (req, res) => {
       const article_id = req.params.id;
       const { user_name, user_photo, comment } = req.body;
       const newComment = {
@@ -138,16 +179,7 @@ async function run() {
       res.send(result);
     });
 
-    app.get("/articles/:id/comments", async (req, res) => {
-      const article_id = req.params.id;
-      const cursor = commentCollection
-        .find({ article_id })
-        .sort({ created_at: -1 });
-      const result = await cursor.toArray();
-      res.send(result);
-    });
-
-    app.post("/articles/:id/like", async (req, res) => {
+    app.post("/articles/:id/like", verifyToken, async (req, res) => {
       const articleId = req.params.id;
       const { user_email } = req.body;
       const query = { _id: new ObjectId(articleId) };
@@ -171,11 +203,14 @@ async function run() {
       res.send({ alreadyLiked: false, likeCount: updatedArticle.likes.length });
     });
 
-    app.get("/articles/:id/likes", async (req, res) => {
-      const articleId = req.params.id;
-      const query = { _id: new ObjectId(articleId) };
-      const result = await articleCollection.findOne(query);
-      res.send({ likeCount: result.likes?.length || 0 });
+    // jwt token related api
+    app.post("/jwt", async (req, res) => {
+      const { email } = req.body;
+      const user = { email };
+      const token = jwt.sign(user, process.env.JWT_ACCESS_SECRET, {
+        expiresIn: "1h",
+      });
+      res.send({ token });
     });
 
     console.log(
