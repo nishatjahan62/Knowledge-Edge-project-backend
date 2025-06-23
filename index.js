@@ -51,7 +51,12 @@ async function run() {
     const commentCollection = client.db("Assignment-11").collection("comments");
 
     app.get("/all-articles", async (req, res) => {
-      const cursor = articleCollection.find();
+      const category = req.query.category;
+      const query = {};
+      if (category) {
+        query.category = category;
+      }
+      const cursor = articleCollection.find(query);
       const result = await cursor.toArray();
       const articleWithCounts = await Promise.all(
         result.map(async (article) => {
@@ -93,6 +98,8 @@ async function run() {
     app.get("/articles", async (req, res) => {
       const category = req.query.category;
       const authorEmail = req.query.email;
+
+    
 
       const query = {};
       if (category) {
@@ -213,9 +220,9 @@ async function run() {
       res.send({ token });
     });
 
-    console.log(
-      "Pinged your deployment. You successfully connected to MongoDB!"
-    );
+    // console.log(
+    //   "Pinged your deployment. You successfully connected to MongoDB!"
+    // );
   } finally {
     // Ensures that the client will close when you finish/error
     // await client.close();
