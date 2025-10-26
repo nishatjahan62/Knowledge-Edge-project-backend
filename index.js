@@ -31,7 +31,7 @@ const verifyToken = (req, res, next) => {
   }
   const token = authHeader.split(" ")[1];
 
-  jwt.verify(token, process.env.JWT_ACCESS_SECRET, (err, decoded) => {
+  jwt.verify(token, process.env.ACCESS_TOKEN_SECRET, (err, decoded) => {
     if (err) {
       return res.status(403).send({ message: "Forbidden -invalid token" });
     }
@@ -50,9 +50,35 @@ async function run() {
        const db = client.db("Assignment-11");
      const articleCollection = client.db("Assignment-11").collection("articles");
     const commentCollection = client.db("Assignment-11").collection("comments");
-
-    const authorsCollection = db.collection("authors");
+const bookmarkCollection = db.collection("bookmarks");
+    const authorsCollection = db.collection("Authors");
     const usersCollection = db.collection("users");
+
+ //  Admin Middleware
+    const verifyAdmin = async (req, res, next) => {
+      try {
+        const email = req.decoded?.email; // <- change from req.user?.email
+        if (!email) {
+          return res
+            .status(401)
+            .json({ error: "Unauthorized: No email found" });
+        }
+
+        const user = await usersCollection.findOne({ email });
+        if (!user) return res.status(404).json({ error: "User not found" });
+
+        if (user.role !== "admin") {
+          return res.status(403).json({ error: "Forbidden: Admins only" });
+        }
+
+        req.userRole = user.role; // optional
+        next();
+      } catch (err) {
+        console.error("Admin verification failed:", err);
+        res.status(500).json({ error: "Internal server error" });
+      }
+    };
+
 
     app.post("/jwt", async (req, res) => {
       const userEmail = req.body.email;
@@ -121,42 +147,56 @@ app.get("/users", async (req, res) => {
     res.status(500).json({ error: "Internal server error" });
   }
 });
+ app.get("/users/:email", verifyToken, async (req, res) => {
+      const email = req.params.email;
 
-// ===================== USER ROLE MANAGEMENT =====================
+      if (req.decoded.email !== email) {
+        return res.status(403).send({ message: "forbidden access" });
+      }
 
-// 🟢 Get all users (with optional role filter or search)
-app.get("/users", async (req, res) => {
-  try {
-    const { search, role } = req.query;
-    const query = {};
+      const user = await usersCollection.findOne({ email });
+      res.send(user);
+    });
 
-    if (search) {
-      query.$or = [
-        { name: { $regex: search, $options: "i" } },
-        { email: { $regex: search, $options: "i" } },
-      ];
-    }
+    app.get("/users/role/:email", verifyToken, async (req, res) => {
+      try {
+        const { email } = req.params;
+        const user = await usersCollection.findOne({ email });
+        if (!user) {
+          return res.status(404).json({ role: "user" }); // default to user
+        }
+        res.json({ role: user.role || "user" });
+      } catch (err) {
+        console.error("Error fetching role:", err);
+        res.status(500).json({ error: "Failed to fetch role" });
+      }
+    });
 
-    if (role) {
-      query.role = role;
-    }
+ app.get("/users", verifyToken, verifyAdmin, async (req, res) => {
+      const { search } = req.query;
+      const query = search
+        ? {
+            $or: [
+              { name: { $regex: search, $options: "i" } },
+              { email: { $regex: search, $options: "i" } },
+            ],
+          }
+        : {};
 
-    const users = await usersCollection.find(query).toArray();
-    res.status(200).json(users);
-  } catch (err) {
-    console.error("Error fetching users:", err);
-    res.status(500).json({ error: "Internal server error" });
-  }
-});
-
+      const users = await usersCollection.find(query).toArray();
+      res.send(users);
+    });
 // 🟠 Make Admin
-app.patch("/users/make-admin/:id", verifyToken, async (req, res) => {
+app.patch("/users/:id/make-admin",verifyToken,verifyAdmin, async (req, res) => {
   try {
-    const id = req.params.id;
+    const id = req.params;
     const result = await usersCollection.updateOne(
       { _id: new ObjectId(id) },
       { $set: { role: "admin" } }
     );
+     if (result.matchedCount === 0) {
+            return res.status(404).json({ error: "User not found" });
+          }
     res.status(200).json({ success: true, message: "User promoted to admin", result });
   } catch (err) {
     res.status(500).json({ error: "Failed to promote user to admin" });
@@ -164,75 +204,144 @@ app.patch("/users/make-admin/:id", verifyToken, async (req, res) => {
 });
 
 // 🔴 Remove Admin
-app.patch("/users/remove-admin/:id", verifyToken, async (req, res) => {
-  try {
-    const id = req.params.id;
-    const result = await usersCollection.updateOne(
-      { _id: new ObjectId(id) },
-      { $set: { role: "user" } }
+ app.patch(
+      "/users/:id/remove-admin",verifyToken,verifyAdmin,
+      async (req, res) => {
+        try {
+          const { id } = req.params;
+
+          const result = await usersCollection.updateOne(
+            { _id: new ObjectId(id) },
+            { $set: { role: "user" } }
+          );
+
+          if (result.matchedCount === 0) {
+            return res.status(404).json({ error: "User not found" });
+          }
+
+          res.json({
+            success: true,
+            message: "Admin removed, set back to user",
+          });
+        } catch (err) {
+          console.error("Error removing admin:", err);
+          res.status(500).json({ error: "Failed to remove admin" });
+        }
+      }
     );
-    res.status(200).json({ success: true, message: "Admin role removed", result });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to remove admin role" });
-  }
-});
 
 // 🟣 Make Author
-app.patch("/users/make-author/:id", verifyToken, async (req, res) => {
+// Make Author + add to authors collection
+app.patch("/users/:id/make-author", verifyToken, verifyAdmin, async (req, res) => {
+  const { id } = req.params;
+
   try {
-    const id = req.params.id;
-    const result = await usersCollection.updateOne(
+    const user = await usersCollection.findOne({ _id: new ObjectId(id) });
+    if (!user) return res.status(404).json({ message: "User not found" });
+
+    // Update role
+    await usersCollection.updateOne(
       { _id: new ObjectId(id) },
       { $set: { role: "author" } }
     );
-    res.status(200).json({ success: true, message: "User promoted to author", result });
+
+    // Add to authors collection if not already there
+    const exists = await authorsCollection.findOne({ email: user.email });
+    if (!exists) {
+      await authorsCollection.insertOne({
+        name: user.name,
+        email: user.email,
+        followers: [],
+        photo: user.photoURL || "",
+        created_at: new Date(),
+      });
+    }
+
+    res.status(200).json({ success: true, message: "User promoted to author" });
   } catch (err) {
+    console.error(err);
     res.status(500).json({ error: "Failed to promote user to author" });
   }
 });
 
 // ⚫ Remove Author
-app.patch("/users/remove-author/:id", verifyToken, async (req, res) => {
+app.patch("/users/:id/remove-author", async (req, res) => {
+  const id = req.params;
+  const result = await usersCollection.updateOne(
+    { _id: new ObjectId(id) },
+    { $set: { role: "user" } }
+  );
+  res.status(200).json({ success: true, message: "Author role removed", result });
+});
+
+
+app.get("/all-authors",verifyToken, async (req, res) => {
   try {
-    const id = req.params.id;
-    const result = await usersCollection.updateOne(
+    const authors = await authorsCollection.find({}).toArray();
+    res.send(authors);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to fetch authors" });
+  }
+});
+
+app.post("/authors/:id/follow", verifyToken, async (req, res) => {
+  const { id } = req.params;
+  const userEmail = req.body.userEmail; // email of follower
+
+  if (!userEmail) return res.status(400).json({ message: "Follower email required" });
+
+  try {
+    const author = await authorsCollection.findOne({ _id: new ObjectId(id) });
+    if (!author) return res.status(404).json({ message: "Author not found" });
+
+    if (author.followers.includes(userEmail)) {
+      return res.status(400).json({ message: "Already following" });
+    }
+
+    await authorsCollection.updateOne(
       { _id: new ObjectId(id) },
-      { $set: { role: "user" } }
+      { $push: { followers: userEmail } }
     );
-    res.status(200).json({ success: true, message: "Author role removed", result });
+
+    res.json({ success: true, message: "Followed author successfully" });
   } catch (err) {
-    res.status(500).json({ error: "Failed to remove author role" });
+    console.error(err);
+    res.status(500).json({ message: "Failed to follow author" });
   }
 });
+app.get("/authors/:id/followers", verifyToken, async (req, res) => {
+  const { id } = req.params;
 
-// 🟢 Get users by role (e.g. /users/role/admin)
-app.get("/users/role/:role", async (req, res) => {
   try {
-    const role = req.params.role;
-    const users = await usersCollection.find({ role }).toArray();
-    res.status(200).json(users);
+    const author = await authorsCollection.findOne({ _id: new ObjectId(id) });
+    if (!author) return res.status(404).json({ message: "Author not found" });
+
+    res.json({ followers: author.followers });
   } catch (err) {
-    res.status(500).json({ error: "Failed to fetch users by role" });
+    console.error(err);
+    res.status(500).json({ message: "Failed to fetch followers" });
   }
 });
 
 
-app.get("/users", async (req, res) => {
-  const { search } = req.query;
-  const query = search
-    ? {
-        $or: [
-          { name: { $regex: search, $options: "i" } },
-          { email: { $regex: search, $options: "i" } },
-        ],
+ // Delete user
+    app.delete("/users/:id", verifyToken, verifyAdmin, async (req, res) => {
+      try {
+        const { id } = req.params;
+
+        const user = await usersCollection.findOne({ _id: new ObjectId(id) });
+        if (!user) return res.status(404).json({ message: "User not found" });
+
+        // Delete user from MongoDB
+        await usersCollection.deleteOne({ _id: new ObjectId(id) });
+
+        res.json({ success: true, message: "User deleted successfully" });
+      } catch (err) {
+        console.error("Error deleting user:", err);
+        res.status(500).json({ message: "Failed to delete user" });
       }
-    : {};
-
-  const users = await usersCollection.find(query).toArray();
-  res.send(users);
-});
-
-
+    });
 
     app.get("/all-articles", async (req, res) => {
       const category = req.query.category;
@@ -396,77 +505,64 @@ app.get("/users", async (req, res) => {
 
 
 
-app.post("/api/bookmarks", verifyToken, async (req, res) => {
-  const { userEmail, articleId } = req.body;
-  const existing = await bookmarkCollection.findOne({ userEmail });
+// Add or remove bookmark
+app.post("/bookmarks", verifyToken, async (req, res) => {
+  try {
+    const { articleId, userEmail } = req.body;
 
-  if (existing?.articles?.includes(articleId)) {
-   
-    await bookmarkCollection.updateOne(
-      { userEmail },
-      { $pull: { articles: articleId } }
-    );
-    return res.send({ added: false });
+    if (!articleId || !userEmail) {
+      return res.status(400).json({ message: "Missing articleId or userEmail" });
+    }
+
+    const existingBookmark = await bookmarkCollection.findOne({ articleId, userEmail });
+
+    if (existingBookmark) {
+      // Remove bookmark
+      await bookmarkCollection.deleteOne({ _id: existingBookmark._id });
+      return res.json({ added: false, message: "Bookmark removed" });
+    }
+
+    // Add bookmark
+    const result = await bookmarkCollection.insertOne({
+      articleId,
+      userEmail,
+      createdAt: new Date(),
+    });
+
+    res.json({ added: true, message: "Bookmark added", bookmarkId: result.insertedId });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Bookmark action failed" });
   }
+});
 
-  await bookmarkCollection.updateOne(
-    { userEmail },
-    { $addToSet: { articles: articleId } },
-    { upsert: true }
-  );
-  res.send({ added: true });
+// Get all bookmarks for a user
+app.get("/bookmarks/:email", verifyToken, async (req, res) => {
+  try {
+    const { email } = req.params;
+
+    const bookmarks = await bookmarkCollection
+      .find({ userEmail: email })
+      .toArray();
+
+    // Optionally, populate article details
+    const bookmarkedArticles = await Promise.all(
+      bookmarks.map(async (bm) => {
+        const article = await articleCollection.findOne({ _id: new ObjectId(bm.articleId) });
+        return article ? { ...article, bookmarkedAt: bm.createdAt } : null;
+      })
+    );
+
+    res.json(bookmarkedArticles.filter(Boolean));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to fetch bookmarks" });
+  }
 });
 
 
-app.get("/api/bookmarks/:email", verifyToken, async (req, res) => {
-  const email = req.params.email;
-  const userBookmarks = await bookmarkCollection.findOne({ userEmail: email });
-  res.send(userBookmarks?.articles || []);
-});
 
 
-// Get all authors
-app.get("/authors", async (req, res) => {
-  const authors = await authorsCollection.find({}).toArray();
-  res.send(authors);
-});
-
-// Follow an author
-app.post("/authors/:id/follow", verifyToken, async (req, res) => {
-  const authorId = req.params.id;
-  const userEmail = req.decoded.email; // get logged-in user email
-
-  // update followers array
-  const result = await authorsCollection.updateOne(
-    { _id: new ObjectId(authorId) },
-    { $addToSet: { followers: userEmail } } // ensures no duplicates
-  );
-
-  // get updated author info
-  const updatedAuthor = await authorsCollection.findOne({ _id: new ObjectId(authorId) });
-
-  res.send({
-    message: "Followed successfully",
-    followersCount: updatedAuthor.followers.length,
-  });
-});
-
-// Unfollow an author
-app.post("/authors/:id/unfollow", verifyToken, async (req, res) => {
-  const authorId = req.params.id;
-  const userEmail = req.decoded.email;
-
-  await authorsCollection.updateOne(
-    { _id: new ObjectId(authorId) },
-    { $pull: { followers: userEmail } }
-  );
-
-  const updatedAuthor = await authorsCollection.findOne({ _id: new ObjectId(authorId) });
-  res.send({
-    message: "Unfollowed successfully",
-    followersCount: updatedAuthor.followers.length,
-  });
-});
 
 
 
