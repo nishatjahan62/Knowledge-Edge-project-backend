@@ -3,7 +3,7 @@ const express = require("express");
 const cors = require("cors");
 const jwt = require("jsonwebtoken");
 const app = express();
-const port = process.env.PORT || 5000;
+const port = process.env.PORT || 3000;
 
 const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 
@@ -47,8 +47,192 @@ async function run() {
     // await client.connect();
     // Send a ping to confirm a successful connection
     // await client.db("admin").command({ ping: 1 });
-    const articleCollection = client.db("Assignment-11").collection("articles");
+       const db = client.db("Assignment-11");
+     const articleCollection = client.db("Assignment-11").collection("articles");
     const commentCollection = client.db("Assignment-11").collection("comments");
+
+    const authorsCollection = db.collection("authors");
+    const usersCollection = db.collection("users");
+
+    app.post("/jwt", async (req, res) => {
+      const userEmail = req.body.email;
+
+      const user = await usersCollection.findOne({ email: userEmail });
+      if (!user) {
+        return res.status(404).send({ message: "User not found" });
+      }
+
+      const token = jwt.sign(
+        { email: userEmail, role: user.role || "user" },
+        process.env.ACCESS_TOKEN_SECRET,
+        { expiresIn: "30d" }
+      );
+
+      res.send({ token });
+    });
+
+
+app.post("/user", async (req, res) => {
+  try {
+    const { name, email, photoURL } = req.body;
+
+    if (!email || !name) {
+      return res.status(400).json({ error: "Name and email are required" });
+    }
+
+    // Check if user already exists
+    const existingUser = await usersCollection.findOne({ email });
+
+    if (existingUser) {
+      return res.status(200).json({
+        message: "User already exists",
+        userId: existingUser._id,
+      });
+    }
+
+    // Create new user with default role "user"
+    const newUser = {
+      name,
+      email,
+      photoURL: photoURL || "",
+      role: "user", // default role
+      created_at: new Date(),
+      last_log_in: new Date(),
+    };
+
+    const result = await usersCollection.insertOne(newUser);
+
+    res.status(201).json({
+      success: true,
+      message: "New user registered successfully",
+      userId: result.insertedId,
+    });
+  } catch (err) {
+    console.error("Error registering user:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+app.get("/users", async (req, res) => {
+  try {
+    const users = await usersCollection.find({}).toArray();
+    res.status(200).json(users);
+  } catch (err) {
+    console.error("Error fetching users:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ===================== USER ROLE MANAGEMENT =====================
+
+// 🟢 Get all users (with optional role filter or search)
+app.get("/users", async (req, res) => {
+  try {
+    const { search, role } = req.query;
+    const query = {};
+
+    if (search) {
+      query.$or = [
+        { name: { $regex: search, $options: "i" } },
+        { email: { $regex: search, $options: "i" } },
+      ];
+    }
+
+    if (role) {
+      query.role = role;
+    }
+
+    const users = await usersCollection.find(query).toArray();
+    res.status(200).json(users);
+  } catch (err) {
+    console.error("Error fetching users:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// 🟠 Make Admin
+app.patch("/users/make-admin/:id", verifyToken, async (req, res) => {
+  try {
+    const id = req.params.id;
+    const result = await usersCollection.updateOne(
+      { _id: new ObjectId(id) },
+      { $set: { role: "admin" } }
+    );
+    res.status(200).json({ success: true, message: "User promoted to admin", result });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to promote user to admin" });
+  }
+});
+
+// 🔴 Remove Admin
+app.patch("/users/remove-admin/:id", verifyToken, async (req, res) => {
+  try {
+    const id = req.params.id;
+    const result = await usersCollection.updateOne(
+      { _id: new ObjectId(id) },
+      { $set: { role: "user" } }
+    );
+    res.status(200).json({ success: true, message: "Admin role removed", result });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to remove admin role" });
+  }
+});
+
+// 🟣 Make Author
+app.patch("/users/make-author/:id", verifyToken, async (req, res) => {
+  try {
+    const id = req.params.id;
+    const result = await usersCollection.updateOne(
+      { _id: new ObjectId(id) },
+      { $set: { role: "author" } }
+    );
+    res.status(200).json({ success: true, message: "User promoted to author", result });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to promote user to author" });
+  }
+});
+
+// ⚫ Remove Author
+app.patch("/users/remove-author/:id", verifyToken, async (req, res) => {
+  try {
+    const id = req.params.id;
+    const result = await usersCollection.updateOne(
+      { _id: new ObjectId(id) },
+      { $set: { role: "user" } }
+    );
+    res.status(200).json({ success: true, message: "Author role removed", result });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to remove author role" });
+  }
+});
+
+// 🟢 Get users by role (e.g. /users/role/admin)
+app.get("/users/role/:role", async (req, res) => {
+  try {
+    const role = req.params.role;
+    const users = await usersCollection.find({ role }).toArray();
+    res.status(200).json(users);
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch users by role" });
+  }
+});
+
+
+app.get("/users", async (req, res) => {
+  const { search } = req.query;
+  const query = search
+    ? {
+        $or: [
+          { name: { $regex: search, $options: "i" } },
+          { email: { $regex: search, $options: "i" } },
+        ],
+      }
+    : {};
+
+  const users = await usersCollection.find(query).toArray();
+  res.send(users);
+});
+
+
 
     app.get("/all-articles", async (req, res) => {
       const category = req.query.category;
@@ -210,15 +394,84 @@ async function run() {
       res.send({ alreadyLiked: false, likeCount: updatedArticle.likes.length });
     });
 
-    // jwt token related api
-    app.post("/jwt", async (req, res) => {
-      const { email } = req.body;
-      const user = { email };
-      const token = jwt.sign(user, process.env.JWT_ACCESS_SECRET, {
-        expiresIn: "1h",
-      });
-      res.send({ token });
-    });
+
+
+app.post("/api/bookmarks", verifyToken, async (req, res) => {
+  const { userEmail, articleId } = req.body;
+  const existing = await bookmarkCollection.findOne({ userEmail });
+
+  if (existing?.articles?.includes(articleId)) {
+   
+    await bookmarkCollection.updateOne(
+      { userEmail },
+      { $pull: { articles: articleId } }
+    );
+    return res.send({ added: false });
+  }
+
+  await bookmarkCollection.updateOne(
+    { userEmail },
+    { $addToSet: { articles: articleId } },
+    { upsert: true }
+  );
+  res.send({ added: true });
+});
+
+
+app.get("/api/bookmarks/:email", verifyToken, async (req, res) => {
+  const email = req.params.email;
+  const userBookmarks = await bookmarkCollection.findOne({ userEmail: email });
+  res.send(userBookmarks?.articles || []);
+});
+
+
+// Get all authors
+app.get("/authors", async (req, res) => {
+  const authors = await authorsCollection.find({}).toArray();
+  res.send(authors);
+});
+
+// Follow an author
+app.post("/authors/:id/follow", verifyToken, async (req, res) => {
+  const authorId = req.params.id;
+  const userEmail = req.decoded.email; // get logged-in user email
+
+  // update followers array
+  const result = await authorsCollection.updateOne(
+    { _id: new ObjectId(authorId) },
+    { $addToSet: { followers: userEmail } } // ensures no duplicates
+  );
+
+  // get updated author info
+  const updatedAuthor = await authorsCollection.findOne({ _id: new ObjectId(authorId) });
+
+  res.send({
+    message: "Followed successfully",
+    followersCount: updatedAuthor.followers.length,
+  });
+});
+
+// Unfollow an author
+app.post("/authors/:id/unfollow", verifyToken, async (req, res) => {
+  const authorId = req.params.id;
+  const userEmail = req.decoded.email;
+
+  await authorsCollection.updateOne(
+    { _id: new ObjectId(authorId) },
+    { $pull: { followers: userEmail } }
+  );
+
+  const updatedAuthor = await authorsCollection.findOne({ _id: new ObjectId(authorId) });
+  res.send({
+    message: "Unfollowed successfully",
+    followersCount: updatedAuthor.followers.length,
+  });
+});
+
+
+
+
+    
 
     // console.log(
     //   "Pinged your deployment. You successfully connected to MongoDB!"
